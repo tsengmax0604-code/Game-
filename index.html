@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>灰色大地圖</title>
+<meta name="claude:search" content="一個 3D 灰色大地圖，可以控制角色在地板和牆壁之間跑動。支援手機搖桿和電腦鍵盤，第三人稱視角。">
+<style>
+:root{--sky:#c9ced3;--ink:#1d2023;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--sky:#23272b;--ink:#eef0f2;color-scheme:dark}}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--sky);color:var(--ink);font-family:system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+body>canvas:not(#map){display:block;position:fixed;inset:0}
+#money,#tip,#base,#knob{z-index:1}
+#rotate{display:none;position:fixed;inset:0;z-index:2;background:var(--sky);align-items:center;justify-content:center;font-size:22px;font-weight:700;text-align:center;padding:24px}
+@media (orientation:portrait) and (pointer:coarse){#rotate{display:flex}}
+#tip{position:fixed;top:56px;left:0;right:0;padding:calc(env(safe-area-inset-top,0px) + 12px) 16px;text-align:center;font-size:14px;pointer-events:none}
+#base,#knob{position:fixed;border-radius:50%;display:none;pointer-events:none;transform:translate(-50%,-50%)}
+#base{width:120px;height:120px;border:2px solid var(--ink);opacity:.4}
+#knob{width:52px;height:52px;background:var(--ink);opacity:.6}
+</style>
+</head>
+<body>
+<div id="tip">手機：左半邊拖動跑步，右半邊拖動轉視角<br>電腦：WASD 或方向鍵跑步，滑鼠拖動轉視角</div>
+<div id="money" style="position:fixed;right:16px;top:calc(env(safe-area-inset-top,0px) + 60px);padding:8px 14px;border-radius:8px;background:#000a;color:#ffd54a;font-size:22px;font-weight:700;pointer-events:none">$0</div>
+<div id="rotate">請把手機轉成橫向來玩<br>（如果畫面沒轉，請先關閉直向鎖定）</div>
+<button id="full" style="position:fixed;z-index:1;left:calc(env(safe-area-inset-left,0px) + 16px);top:calc(env(safe-area-inset-top,0px) + 60px);padding:10px 14px;border:0;border-radius:8px;background:#000a;color:#fff;font:700 16px system-ui,sans-serif">全螢幕</button>
+<style>#shop{display:none;position:fixed;z-index:1;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);justify-content:center;gap:10px;flex-wrap:wrap;padding:0 12px}
+#shop button{padding:12px 14px;border:0;border-radius:8px;background:#f2c230;color:#1d2023;font:700 15px system-ui,sans-serif}
+#shop button:disabled{background:#000a;color:#bbb}</style>
+<div id="shop"><button id="atk"></button><button id="hp"></button><button id="max">一鍵升級</button></div>
+<style>.ui,#cheat button{border:0;border-radius:8px;padding:10px 14px;background:#000a;color:#fff;font:700 16px system-ui,sans-serif}
+.ui{position:fixed;z-index:1;left:calc(env(safe-area-inset-left,0px) + 16px)}
+#map{position:fixed;z-index:1;right:16px;top:calc(env(safe-area-inset-top,0px) + 112px);width:104px;height:104px;border-radius:8px;background:#000a;pointer-events:none}
+#cheat{display:none;position:fixed;z-index:1;left:calc(env(safe-area-inset-left,0px) + 16px);top:calc(env(safe-area-inset-top,0px) + 216px);padding:10px;border-radius:8px;background:#000c;color:#fff}
+#pw{width:140px;padding:8px;font-size:16px;border:0;border-radius:6px;user-select:text;-webkit-user-select:text}</style>
+<button class="ui" id="fast" style="top:calc(env(safe-area-inset-top,0px) + 112px)">1 倍速</button>
+<button class="ui" id="reset" style="top:calc(env(safe-area-inset-top,0px) + 164px)">重新開始</button>
+<canvas id="map" width="140" height="140"></canvas>
+<div id="cheat"><input id="pw" type="password" inputmode="numeric" placeholder="輸入密碼" autocomplete="off"> <button id="ok">確定</button><div id="msg"></div></div>
+<div id="level" style="position:fixed;z-index:1;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top,0px) + 10px);padding:8px 14px;border-radius:8px;background:#000a;color:#fff;font-size:15px;font-weight:700;white-space:nowrap;pointer-events:none"></div>
+<div id="base"></div><div id="knob"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const R=new THREE.WebGLRenderer({antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+R.shadowMap.enabled=true;
+document.body.appendChild(R.domElement);
+const S=new THREE.Scene(),C=new THREE.PerspectiveCamera(65,1,.1,500);
+const sky=matchMedia('(prefers-color-scheme:dark)').matches?0x23272b:0xc9ced3;
+S.background=new THREE.Color(sky);S.fog=new THREE.Fog(sky,60,220);
+function size(){R.setSize(innerWidth,innerHeight);C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix()}
+addEventListener('resize',size);size();
+
+S.add(new THREE.HemisphereLight(0xffffff,0x555555,.75));
+const sun=new THREE.DirectionalLight(0xffffff,.55);
+sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-40,right:40,top:40,bottom:-40,far:150});
+S.add(sun,sun.target);
+
+const mats={},geos={};
+const mat=c=>mats[c]||(mats[c]=new THREE.MeshLambertMaterial({color:c}));
+const floor=new THREE.Mesh(new THREE.PlaneGeometry(140,140),mat(0x808386));
+floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;S.add(floor);
+const grid=new THREE.GridHelper(140,35,0x6c6f72,0x6c6f72);grid.position.y=.01;S.add(grid);
+
+const walls=[],wm=mat(0xa4a7aa);
+function wall(x,z,w,d,h=6){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),wm);
+  m.position.set(x,h/2,z);m.castShadow=m.receiveShadow=true;S.add(m);
+  walls.push({x,z,w:w/2,d:d/2});
+}
+// 外牆（北邊是 -z）
+wall(0,-70,142,2);wall(0,70,142,2);wall(-70,0,2,138);wall(70,0,2,138);
+const P=new THREE.Group();
+function box(w,h,d,c,x,y,z,parent=P){
+  const m=new THREE.Mesh(geos[w+','+h+','+d]||(geos[w+','+h+','+d]=new THREE.BoxGeometry(w,h,d)),mat(c));
+  m.position.set(x,y,z);m.castShadow=true;parent.add(m);return m;
+}
+box(.9,1.1,.5,0xe07a2f,0,1.55,0);box(.6,.6,.6,0xf1c7a0,0,2.42,0);
+box(.4,.12,.05,0x222222,0,2.48,.31);
+const limb=(x,y,w,c)=>{const g=new THREE.Group();g.position.set(x,y,0);box(w,1,w,c,0,-.5,0,g);P.add(g);return g};
+const legL=limb(-.23,1,.35,0x2f3e55),legR=limb(.23,1,.35,0x2f3e55),
+      armL=limb(-.6,2.05,.25,0xe07a2f),armR=limb(.6,2.05,.25,0xe07a2f);
+S.add(P);
+
+// 南北兩座一模一樣的工廠，正面是出口
+for(const d of [-1,1]){
+  // 和地圖一樣寬：兩側直接接外牆，中間留出口，不加屋頂方便看裡面
+  for(const [x,w] of [[-55.5,29],[-17.5,23],[17.5,23],[55.5,29]])wall(x,40*d,w,1,10);
+  // 三個出口：左弓箭手（綠）、中劍士（藍灰）、右法師（紫）
+  for(const [x,c] of [[-35,0x3f9e5a],[0,0x8fa4bd],[35,0x8a3ffc]]){box(13,2,1.1,c,x,9,40*d,S);box(13,.1,3,c,x,.06,40*d,S)}
+  for(const x of [-50,-25,25,50]){box(3,14,3,0x8a5a3c,x,7,66*d,S);box(3.5,.7,3.5,0x333333,x,14.3,66*d,S)} // 煙囪
+}
+// 我方（南邊）工廠裡的工作台
+const BX=16,BZ=52;
+wall(BX,BZ,6,3,1.6);
+box(6.4,.3,3.4,0x8a5a3c,BX,1.75,BZ,S);box(1,.5,.6,0x333333,BX-1.6,2.15,BZ,S);
+box(.25,.2,1.6,0x8a5a3c,BX+1,2,BZ,S);box(.9,.45,.45,0xd5dde6,BX+1,2.15,BZ-.8,S);
+box(.3,5,.3,0x333333,BX+3.4,2.5,BZ,S);box(2.6,1.2,.3,0xf2c230,BX+3.4,5.4,BZ,S); // 黃色招牌
+P.position.set(-28,0,0); // 在西邊觀戰
+
+// NPC：side=1 南軍往北走，side=-1 北軍往南走
+// kind：0 劍士、1 弓箭手、2 法師
+const RANGE=[1.9,20,15],COOL=[.8,1.2,2],HPX=[1,.7,.6];
+const DOORX=[0,-35,35];
+function makeNPC(side,kind){
+  const N=new THREE.Group();S.add(N);
+  const coat=side>0?0x3d7a5a:0x8e3b46,trim=side>0?0x2f5fa8:0xb03030,steel=0xd5dde6,gold=0xd4a62a;
+  box(.9,1.1,.5,coat,0,1.55,0,N);box(.6,.6,.6,0xf1c7a0,0,2.42,0,N);box(.4,.12,.05,0x222222,0,2.48,.31,N);
+  const part=(x,y,w,c)=>{const g=new THREE.Group();g.position.set(x,y,0);box(w,1,w,c,0,-.5,0,g);N.add(g);return g};
+  const l=part(-.23,1,.35,0x4a3b2c),r=part(.23,1,.35,0x4a3b2c),sw=part(-.6,2.05,.25,coat),sh=part(.6,2.05,.25,coat);
+  const gear=[],add=(...a)=>gear.push(box(...a));
+  if(kind===0){
+    add(1.04,1,.66,steel,0,1.62,0,N);add(.16,.7,.04,gold,0,1.65,.35,N);
+    add(.72,.3,.72,steel,0,2.78,0,N);add(.1,.28,.5,trim,0,3.05,0,N);
+    [sw,sh].forEach(a=>add(.45,.3,.45,steel,0,-.05,0,a));
+    add(.12,.12,.35,0x5c4632,0,-1,.1,sw);add(.5,.14,.1,gold,0,-1,.3,sw);add(.14,.07,1.4,steel,0,-1,1.05,sw);
+    add(.14,1.2,.9,trim,.24,-.7,.1,sh);add(.06,.4,.3,gold,.33,-.7,.1,sh);
+  }else if(kind===1){
+    add(.74,.34,.74,trim,0,2.82,-.02,N);add(.34,.9,.25,0x8a5a3c,.15,1.75,-.4,N); // 兜帽與箭袋
+    add(.1,.1,.6,0x8a5a3c,0,-1,.55,sh);add(.1,.1,.6,0x8a5a3c,0,-1,-.15,sh);add(.1,.1,.9,gold,0,-.92,.2,sh);
+    for(const z of [-.45,.85])add(.1,.3,.1,0x8a5a3c,0,-.85,z,sh);
+  }else{
+    add(1.05,1.5,.7,trim,0,1.25,0,N);add(1,.1,1,trim,0,2.78,0,N);add(.6,.4,.6,trim,0,3,0,N);add(.3,.35,.3,gold,0,3.35,0,N);
+    add(.12,2.4,.12,0x5c4632,0,-.5,.3,sw);add(.38,.38,.38,0x6ff0ff,0,.85,.3,sw);
+  }
+  gear.forEach(m=>m.visible=false);
+  // 血條：黑底，上面蓋一層依血量縮短的色條
+  const sprite=(c,w,h,order)=>{const b=new THREE.Sprite(new THREE.SpriteMaterial({color:c,depthTest:false,fog:false}));b.scale.set(w,h,1);b.position.y=3.7;b.renderOrder=order;N.add(b);return b};
+  const barBg=sprite(0x111111,1.72,.3,1),bar=sprite(side>0?0x4cd964:0xff453a,1.6,.18,2);
+  N.position.set(DOORX[kind]+(Math.random()-.5)*2,0,60*side);N.rotation.y=side>0?Math.PI:0;
+  return {N,l,r,sw,sh,gear,bar,barBg,side,kind,hp:Math.ceil((side>0?5+hpLv*2:redHp())*HPX[kind]),max:Math.ceil((side>0?5+hpLv*2:redHp())*HPX[kind]),armed:false,step:0,cool:Math.random(),dead:0};
+}
+const npcs=[];let wait=0,money=0n,atkLv=0,hpLv=0;
+const shop=document.getElementById('shop'),atkBtn=document.getElementById('atk'),hpBtn=document.getElementById('hp');
+const price=lv=>BigInt(5*(lv+1));
+const cheat=document.getElementById('cheat'),pw=document.getElementById('pw'),msg=document.getElementById('msg');
+function unlock(){
+  if(pw.value==='06040409'){money=9999999999999999999n;refresh();msg.textContent='開掛成功'}
+  else msg.textContent='密碼錯誤';
+  pw.value='';pw.blur();
+}
+document.getElementById('ok').onclick=unlock;
+// 一鍵升級：先買便宜的那項，買到錢不夠或兩項都滿 50 級
+document.getElementById('max').onclick=()=>{
+  for(;;){
+    const a=atkLv<=hpLv,lv=a?atkLv:hpLv;
+    if(lv>=50||money<price(lv))break;
+    money-=price(lv);if(a)atkLv++;else hpLv++;
+  }
+  refresh();
+};
+pw.onkeydown=e=>{if(e.key==='Enter')unlock()};
+function refresh(){
+  document.getElementById('money').textContent='$'+money;
+  atkBtn.textContent='攻擊力 +1（$'+price(atkLv)+'）目前 '+(1+atkLv);
+  hpBtn.textContent='血量 +2（$'+price(hpLv)+'）目前 '+(5+hpLv*2);
+  atkBtn.disabled=money<price(atkLv);hpBtn.disabled=money<price(hpLv);
+}
+atkBtn.onclick=()=>{if(money>=price(atkLv)){money-=price(atkLv++);refresh()}};
+hpBtn.onclick=()=>{if(money>=price(hpLv)){money-=price(hpLv++);refresh()}};
+refresh();
+// 關卡：敵人數量、血量、攻擊力逐關增加；綠方每關援軍有限
+let level=1,spawnR=0,spawnG=0,pause=0,note='';
+const total=()=>6+level*4,supply=()=>20+level*2,redHp=()=>3+level*2,redDmg=()=>1+Math.floor((level-1)/3);
+function remove(n){S.remove(n.N);n.bar.material.dispose();n.barBg.material.dispose()}
+const shots=[];
+function hurt(t,dmg){
+  if(t.dead)return;
+  t.hp-=dmg;const k=t.hp/t.max;
+  if(k>0){t.bar.scale.x=1.6*k;t.bar.center.x=.5/k;return}
+  t.dead=.01;t.bar.visible=t.barBg.visible=false;
+  if(t.side<0){money++;refresh()} // 紅方每死一個加一塊錢
+}
+function shoot(a,foe){
+  const magic=a.kind===2,m=box(magic?.5:.1,magic?.5:.1,magic?.5:1.2,magic?(a.side>0?0x6ff0ff:0xff6ad5):0x3a2a1a,a.N.position.x,2,a.N.position.z,S);
+  shots.push({m,foe,magic,side:a.side,dmg:a.side>0?1+atkLv:redDmg(),to:foe.N.position.clone().setY(1.8)});
+}
+function fly(dt){
+  for(let i=shots.length-1;i>=0;i--){
+    const b=shots[i];
+    if(b.boom){b.boom+=dt;b.m.scale.setScalar(1+b.boom*24);if(b.boom>.25){S.remove(b.m);shots.splice(i,1)}continue}
+    if(!b.foe.dead)b.to.copy(b.foe.N.position).setY(1.8);
+    const step=(b.magic?24:40)*dt;
+    if(b.m.position.distanceTo(b.to)>step){b.m.lookAt(b.to);b.m.translateZ(step);continue}
+    if(b.magic){ // 法術會炸到附近的敵人
+      for(const n of npcs)if(n.side!==b.side&&n.N.position.distanceTo(b.foe.N.position)<3.5)hurt(n,b.dmg);
+      b.boom=.01;
+    }else{hurt(b.foe,b.dmg);S.remove(b.m);shots.splice(i,1)}
+  }
+}
+function startLevel(l){level=l;shots.forEach(b=>S.remove(b.m));shots.length=0;spawnR=spawnG=0;wait=0;npcs.forEach(remove);npcs.length=0}
+const alive=side=>npcs.filter(n=>n.side===side&&!n.dead).length;
+function npc(dt){
+  const hud=document.getElementById('level');
+  if(pause>0){hud.textContent=note;pause-=dt;if(pause<=0)startLevel(level);return}
+  hud.textContent='第 '+level+' 關｜敵人剩 '+(total()-spawnR+alive(-1))+'｜援軍 '+(supply()-spawnG);
+  if(spawnR>=total()&&!alive(-1)){
+    money+=BigInt(level*5);refresh();note='過關！獎勵 $'+level*5;level++;pause=3;return;
+  }
+  if(spawnG>=supply()&&!alive(1)){note='失敗了，重打第 '+level+' 關';pause=3;return}
+  wait-=dt;
+  if(wait<=0){
+    if(alive(1)<8&&spawnG<supply()){npcs.push(makeNPC(1,[0,0,1,0,2][spawnG%5]));spawnG++}
+    if(alive(-1)<Math.min(5+level,14)&&spawnR<total()){npcs.push(makeNPC(-1,[0,0,1,0,2][spawnR%5]));spawnR++}
+    wait=1.2;
+  }
+  for(const a of npcs){
+    const p=a.N.position;
+    if(a.dead){
+      a.dead+=dt;a.N.rotation.x=-Math.min(1,a.dead*3)*Math.PI/2;p.y=.3;continue;
+    }
+    if(!a.armed&&p.z*a.side<=40){a.armed=true;a.gear.forEach(m=>m.visible=true)}
+    let foe=null,best=1e9;
+    if(a.armed)for(const b of npcs){
+      if(b.side===a.side||b.dead||!b.armed)continue;
+      const d=p.distanceTo(b.N.position);
+      if(d<best){best=d;foe=b}
+    }
+    // 目標：敵人，否則自己的門，否則戰場中央
+    const tx=foe?foe.N.position.x:a.armed?p.x:DOORX[a.kind],tz=foe?foe.N.position.z:a.armed?2*a.side:39*a.side;
+    const dx=tx-p.x,dz=tz-p.z,d=Math.hypot(dx,dz),near=foe?RANGE[a.kind]:.2;
+    let walking=d>near;
+    if(walking){p.x+=dx/d*9*dt;p.z+=dz/d*9*dt}
+    if(d>.01)a.N.rotation.y=Math.atan2(dx,dz);
+    a.step+=dt*11;
+    const s=walking?Math.sin(a.step)*.6:0;
+    a.l.rotation.x=s;a.r.rotation.x=-s;a.sh.rotation.x=s*.4;a.sw.rotation.x=-s*.4;
+    if(foe&&!walking){
+      a.cool-=dt;
+      if(a.kind===0){a.sw.rotation.x=a.cool<.25?-.2:-1.8*Math.min(1,(.8-a.cool)*3);a.sh.rotation.x=-.6}
+      else if(a.kind===1)a.sh.rotation.x=-1.5;
+      else a.sw.rotation.x=a.cool<.4?-1:-.3;
+      if(a.cool<=0){
+        a.cool=COOL[a.kind]*(.8+Math.random()*.4);
+        if(a.kind)shoot(a,foe);
+        else if(Math.random()<.65)hurt(foe,a.side>0?1+atkLv:redDmg());
+      }
+    }
+  }
+  fly(dt);
+  // 避免互相重疊
+  for(const a of npcs)for(const b of npcs){
+    if(a===b||a.dead||b.dead)continue;
+    const dx=a.N.position.x-b.N.position.x,dz=a.N.position.z-b.N.position.z,d=Math.hypot(dx,dz);
+    if(d>0&&d<1.4){const k=(1.4-d)/d*.3;a.N.position.x+=dx*k;a.N.position.z+=dz*k}
+  }
+  // 倒下的過一會兒移除，之後再補新兵
+  for(let i=npcs.length-1;i>=0;i--)if(npcs[i].dead>1.5){
+    remove(npcs[i]);
+    npcs.splice(i,1);
+  }
+}
+
+let yaw=-Math.PI/2,pitch=.4,phase=0,move=null,look=null,jx=0,jy=0;
+const keys={},base=document.getElementById('base'),knob=document.getElementById('knob'),tip=document.getElementById('tip');
+addEventListener('keydown',e=>{keys[e.code]=1;tip.style.display='none';if(e.code.startsWith('Arrow'))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.code]=0);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=0});
+const at=(el,x,y)=>{el.style.display='block';el.style.left=x+'px';el.style.top=y+'px'};
+R.domElement.addEventListener('pointerdown',e=>{
+  tip.style.display='none';
+  const p={id:e.pointerId,x:e.clientX,y:e.clientY};
+  if(e.pointerType!=='mouse'&&e.clientX<innerWidth/2&&!move){move=p;at(base,p.x,p.y);at(knob,p.x,p.y)}
+  else look=p;
+  R.domElement.setPointerCapture(e.pointerId);
+});
+R.domElement.addEventListener('pointermove',e=>{
+  if(move&&e.pointerId===move.id){
+    let dx=e.clientX-move.x,dy=e.clientY-move.y;
+    const k=Math.min(1,60/(Math.hypot(dx,dy)||1));dx*=k;dy*=k;
+    jx=dx/60;jy=dy/60;at(knob,move.x+dx,move.y+dy);
+  }else if(look&&e.pointerId===look.id){
+    yaw-=(e.clientX-look.x)*.006;
+    pitch=Math.max(.1,Math.min(1.3,pitch+(e.clientY-look.y)*.005));
+    look.x=e.clientX;look.y=e.clientY;
+  }
+});
+const end=e=>{
+  if(move&&e.pointerId===move.id){move=null;jx=jy=0;base.style.display=knob.style.display='none'}
+  if(look&&e.pointerId===look.id)look=null;
+};
+addEventListener('pointerup',end);addEventListener('pointercancel',end);
+
+const hit=(x,z)=>walls.some(w=>Math.abs(x-w.x)<w.w+.6&&Math.abs(z-w.z)<w.d+.6);
+// 全螢幕：不支援或被擋住時顯示說明
+const full=document.getElementById('full');
+full.onclick=async()=>{
+  try{
+    if(document.fullscreenElement||document.webkitFullscreenElement){(document.exitFullscreen||document.webkitExitFullscreen).call(document);return}
+    const el=document.documentElement;
+    await (el.requestFullscreen||el.webkitRequestFullscreen).call(el);
+    try{await screen.orientation.lock('landscape')}catch(e){}
+  }catch(e){full.textContent='這裡無法全螢幕'}
+};
+// 右下角外掛終端機
+const CX=63,CZ=63;
+wall(CX,CZ,3,3,2);box(2.4,1.6,.4,0x8a3ffc,CX,2.9,CZ,S);box(1.8,1,.1,0x6ff0ff,CX,2.9,CZ-.25,S);
+// 倍速、存檔、重新開始、小地圖
+let speed=1,armedReset=0;
+const fast=document.getElementById('fast'),reset=document.getElementById('reset'),mc=document.getElementById('map').getContext('2d'),KEY='graymap-save';
+fast.onclick=()=>{speed=speed===1?2:1;fast.textContent=speed+' 倍速'};
+function save(){try{localStorage.setItem(KEY,JSON.stringify({m:String(money),atkLv,hpLv,level}))}catch(e){}}
+try{const d=JSON.parse(localStorage.getItem(KEY));if(d){money=BigInt(d.m);atkLv=d.atkLv;hpLv=d.hpLv;level=d.level;refresh()}}catch(e){}
+setInterval(save,1000);
+reset.onclick=()=>{
+  if(!armedReset){reset.textContent='再按一次清除';armedReset=setTimeout(()=>{armedReset=0;reset.textContent='重新開始'},3000);return}
+  clearTimeout(armedReset);armedReset=0;reset.textContent='重新開始';
+  money=0n;atkLv=hpLv=0;pause=0;startLevel(1);refresh();save();
+};
+function drawMap(){
+  mc.clearRect(0,0,140,140);
+  const dot=(x,z,c,r)=>{mc.fillStyle=c;mc.fillRect(70+x-r,70+z-r,r*2,r*2)};
+  mc.fillStyle='#777';for(const [x,w] of [[0,29],[41,23],[76,23],[111,29]]){mc.fillRect(x,109,w,2);mc.fillRect(x,29,w,2)}
+  dot(BX,BZ,'#f2c230',4);dot(CX,CZ,'#b77bff',4);
+  for(const n of npcs)if(!n.dead)dot(n.N.position.x,n.N.position.z,n.side>0?'#4cd964':'#ff453a',2);
+  dot(P.position.x,P.position.z,'#fff',3.5);
+}
+const clock=new THREE.Clock();
+function loop(){
+  const dt=Math.min(clock.getDelta(),.05);
+  for(let i=0;i<speed;i++)npc(dt);
+  drawMap();
+  const nearCheat=Math.hypot(P.position.x-CX,P.position.z-CZ)<10;
+  cheat.style.display=nearCheat?'block':'none';
+  if(!nearCheat&&document.activeElement===pw)pw.blur();
+  shop.style.display=Math.hypot(P.position.x-BX,P.position.z-BZ)<8?'flex':'none';
+  let ix=jx+(keys.KeyD||keys.ArrowRight||0)-(keys.KeyA||keys.ArrowLeft||0);
+  let iz=jy+(keys.KeyS||keys.ArrowDown||0)-(keys.KeyW||keys.ArrowUp||0);
+  const len=Math.hypot(ix,iz);
+  if(len>.05){
+    if(len>1){ix/=len;iz/=len}
+    const vx=ix*Math.cos(yaw)+iz*Math.sin(yaw),vz=-ix*Math.sin(yaw)+iz*Math.cos(yaw),p=P.position;
+    // 分軸判斷，撞牆時可以沿牆滑行
+    if(!hit(p.x+vx*14*dt,p.z))p.x+=vx*14*dt;
+    if(!hit(p.x,p.z+vz*14*dt))p.z+=vz*14*dt;
+    const t=Math.atan2(vx,vz),d=Math.atan2(Math.sin(t-P.rotation.y),Math.cos(t-P.rotation.y));
+    P.rotation.y+=d*Math.min(1,dt*15);
+    phase+=dt*13*Math.min(1,len);
+  }else phase=0;
+  const s=Math.sin(phase)*.8;
+  legL.rotation.x=s;legR.rotation.x=-s;armL.rotation.x=-s;armR.rotation.x=s;
+
+  // 鏡頭：被牆擋住時拉近
+  const h=Math.cos(pitch),dir={x:Math.sin(yaw)*h,y:Math.sin(pitch),z:Math.cos(yaw)*h};
+  let dist=1;
+  while(dist<11){const n=dist+.3,y=2+dir.y*n;
+    if(y<6&&hit(P.position.x+dir.x*n,P.position.z+dir.z*n))break;dist=n}
+  C.position.set(P.position.x+dir.x*dist,2+dir.y*dist,P.position.z+dir.z*dist);
+  C.lookAt(P.position.x,2,P.position.z);
+  sun.position.set(P.position.x+30,60,P.position.z+20);sun.target.position.copy(P.position);
+  R.render(S,C);
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
